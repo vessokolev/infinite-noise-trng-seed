@@ -1,0 +1,274 @@
+diff -Nur infnoise-0.3.3.vanilla/software/CMakeLists.txt infnoise-0.3.3/software/CMakeLists.txt
+--- infnoise-0.3.3/software/CMakeLists.txt	1970-01-01 02:00:00.000000000 +0200
++++ infnoise-0.3.3/software/CMakeLists.txt	2026-02-08 12:29:39.925352021 +0200
+@@ -0,0 +1,192 @@
++cmake_minimum_required(VERSION 3.10)
++project(infnoise C)
++
++set(CMAKE_C_STANDARD 99)
++include(GNUInstallDirs)
++
++# Single-config generators (Unix Makefiles, Ninja): default to Release if not set
++if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
++  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type (Release, Debug, RelWithDebInfo, MinSizeRel)" FORCE)
++endif()
++
++# Optional: use Clang (e.g. cmake -DCMAKE_C_COMPILER=clang ..)
++# Optional: extra linker flags when compiler does not search system libs (e.g. conda clang):
++#   cmake -DEXTRA_LDFLAGS="-L/usr/lib64 -lusb-1.0" ..
++set(EXTRA_LDFLAGS "" CACHE STRING "Extra linker flags (e.g. -L/usr/lib64 -lusb-1.0 for conda clang)")
++
++# Git version info (fallback when not in a git tree)
++execute_process(
++  COMMAND git describe --tags --always
++  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
++  OUTPUT_VARIABLE GIT_VERSION
++  OUTPUT_STRIP_TRAILING_WHITESPACE
++  ERROR_QUIET
++)
++if(NOT GIT_VERSION)
++  set(GIT_VERSION "unknown")
++endif()
++execute_process(
++  COMMAND git rev-parse --verify HEAD
++  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
++  OUTPUT_VARIABLE GIT_COMMIT
++  OUTPUT_STRIP_TRAILING_WHITESPACE
++  ERROR_QUIET
++)
++if(NOT GIT_COMMIT)
++  set(GIT_COMMIT "unknown")
++endif()
++execute_process(
++  COMMAND git show -s --format=%ad --date=iso-strict HEAD
++  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
++  OUTPUT_VARIABLE GIT_DATE
++  OUTPUT_STRIP_TRAILING_WHITESPACE
++  ERROR_QUIET
++)
++if(NOT GIT_DATE)
++  set(GIT_DATE "unknown")
++endif()
++
++# Optional LTO (e.g. cmake -DUSE_LTO=ON ..). With Clang uses ld.lld to avoid LLVMgold.so.
++option(USE_LTO "Enable link-time optimisation" OFF)
++
++# Build tools and examples (can disable if only daemon/lib needed)
++option(BUILD_TOOLS "Build infnoise tools (passgen, dice, etc.)" ON)
++option(BUILD_EXAMPLES "Build libinfnoise examples" ON)
++
++set(INFNOISE_DEFS
++  -DGIT_VERSION="${GIT_VERSION}"
++  -DGIT_COMMIT="${GIT_COMMIT}"
++  -DGIT_DATE="${GIT_DATE}"
++)
++if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
++  list(APPEND INFNOISE_DEFS -DLINUX)
++endif()
++
++set(INFNOISE_C_FLAGS -Wall -Wextra -Werror -O3 -fPIC)
++if(USE_LTO)
++  list(APPEND INFNOISE_C_FLAGS -flto)
++  if(CMAKE_C_COMPILER_ID MATCHES "Clang")
++    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -flto -fuse-ld=lld")
++    set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -flto -fuse-ld=lld")
++  else()
++    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -flto")
++    set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -flto")
++  endif()
++endif()
++if(EXTRA_LDFLAGS)
++  set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${EXTRA_LDFLAGS}")
++  set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} ${EXTRA_LDFLAGS}")
++endif()
++
++include_directories(${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Keccak)
++
++# Prefer libftdi1 (common on modern Linux); fall back to libftdi
++find_package(PkgConfig QUIET)
++set(FTDI_FOUND FALSE)
++if(PkgConfig_FOUND)
++  pkg_check_modules(FTDI1 QUIET libftdi1)
++  if(FTDI1_FOUND)
++    set(FTDI_FOUND TRUE)
++    set(FTDI_LIBS ${FTDI1_LIBRARIES})
++    set(FTDI_INCS ${FTDI1_INCLUDE_DIRS})
++  endif()
++endif()
++if(NOT FTDI_FOUND)
++  find_library(FTDI_LIB ftdi1)
++  if(FTDI_LIB)
++    set(FTDI_FOUND TRUE)
++    set(FTDI_LIBS ftdi1)
++    if(NOT FTDI_INCS)
++      set(FTDI_INCS /usr/include/libftdi1)
++    endif()
++  endif()
++endif()
++if(NOT FTDI_FOUND)
++  find_library(FTDI_LIB ftdi)
++  if(FTDI_LIB)
++    set(FTDI_FOUND TRUE)
++    set(FTDI_LIBS ftdi)
++    if(NOT FTDI_INCS)
++      set(FTDI_INCS /usr/include)
++    endif()
++  endif()
++endif()
++if(NOT FTDI_FOUND)
++  message(FATAL_ERROR "libftdi1 or libftdi not found. Install libftdi-devel (e.g. from EPEL).")
++endif()
++
++find_package(PkgConfig QUIET)
++pkg_check_modules(USB QUIET libusb-1.0)
++if(USB_FOUND)
++  list(APPEND FTDI_LIBS ${USB_LIBRARIES})
++else()
++  find_library(USB_LIB usb-1.0)
++  if(USB_LIB)
++    list(APPEND FTDI_LIBS usb-1.0)
++  endif()
++endif()
++
++# Static library sources (no version script)
++set(LIBINFNOISE_SRCS
++  libinfnoise.c
++  healthcheck.c
++  Keccak/KeccakF-1600-reference.c
++  writeentropy.c
++)
++
++add_library(infnoise_static STATIC ${LIBINFNOISE_SRCS})
++target_compile_options(infnoise_static PRIVATE ${INFNOISE_C_FLAGS} ${INFNOISE_DEFS})
++target_include_directories(infnoise_static PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Keccak ${FTDI_INCS})
++
++# Shared library (with version script on Linux)
++add_library(infnoise_shared SHARED ${LIBINFNOISE_SRCS})
++target_compile_options(infnoise_shared PRIVATE ${INFNOISE_C_FLAGS} ${INFNOISE_DEFS})
++target_include_directories(infnoise_shared PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Keccak ${FTDI_INCS})
++target_link_libraries(infnoise_shared PRIVATE ${FTDI_LIBS} m)
++set_target_properties(infnoise_shared PROPERTIES
++  OUTPUT_NAME infnoise
++  VERSION 0.3.3
++  SOVERSION 0
++)
++if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
++  set_target_properties(infnoise_shared PROPERTIES
++    LINK_FLAGS "-Wl,--version-script=${CMAKE_SOURCE_DIR}/libinfnoise.version"
++  )
++endif()
++
++# infnoise daemon binary
++add_executable(infnoise infnoise.c daemon.c)
++target_compile_options(infnoise PRIVATE ${INFNOISE_C_FLAGS} ${INFNOISE_DEFS})
++target_include_directories(infnoise PRIVATE ${CMAKE_SOURCE_DIR} ${FTDI_INCS})
++target_link_libraries(infnoise PRIVATE infnoise_static ${FTDI_LIBS} m rt)
++
++# Subdirectories: tools and examples (use same flags/LTO/extra LDFLAGS via global vars)
++if(BUILD_TOOLS)
++  add_subdirectory(tools)
++endif()
++if(BUILD_EXAMPLES)
++  add_subdirectory(examples/libinfnoise)
++endif()
++
++# Install
++set(CMAKE_INSTALL_PREFIX "/usr/local" CACHE PATH "Installation prefix")
++
++install(TARGETS infnoise
++  RUNTIME DESTINATION sbin
++  COMPONENT runtime
++)
++install(TARGETS infnoise_shared
++  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
++  COMPONENT runtime
++)
++install(FILES libinfnoise.h
++  DESTINATION include
++  COMPONENT development
++)
++install(FILES init_scripts/75-infnoise.rules
++  DESTINATION ${CMAKE_INSTALL_LIBDIR}/udev/rules.d
++  COMPONENT runtime
++)
++install(FILES init_scripts/infnoise.service
++  DESTINATION ${CMAKE_INSTALL_LIBDIR}/systemd/system
++)
+diff -Nur infnoise-0.3.3.vanilla/software/examples/libinfnoise/CMakeLists.txt infnoise-0.3.3/software/examples/libinfnoise/CMakeLists.txt
+--- infnoise-0.3.3/software/examples/libinfnoise/CMakeLists.txt	1970-01-01 02:00:00.000000000 +0200
++++ infnoise-0.3.3/software/examples/libinfnoise/CMakeLists.txt	2026-02-08 12:19:06.884258664 +0200
+@@ -0,0 +1,24 @@
++# Libinfnoise examples: link against infnoise_shared and FTDI (from parent scope).
++link_directories(${CMAKE_BINARY_DIR})
++
++set(EX_C_FLAGS -Wall -Wextra -Werror -O3)
++if(USE_LTO)
++  list(APPEND EX_C_FLAGS -flto)
++endif()
++
++add_executable(libinfnoise-example-simple example-simple.c)
++target_compile_options(libinfnoise-example-simple PRIVATE ${EX_C_FLAGS} ${INFNOISE_DEFS})
++target_include_directories(libinfnoise-example-simple PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Keccak ${FTDI_INCS})
++target_link_libraries(libinfnoise-example-simple PRIVATE infnoise_shared ${FTDI_LIBS} m rt)
++
++add_executable(libinfnoise-example-complex example-complex.c)
++target_compile_options(libinfnoise-example-complex PRIVATE ${EX_C_FLAGS} ${INFNOISE_DEFS})
++target_include_directories(libinfnoise-example-complex PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Keccak ${FTDI_INCS})
++target_link_libraries(libinfnoise-example-complex PRIVATE infnoise_shared ${FTDI_LIBS} m rt)
++
++# Ensure examples find the shared lib in the build tree (run from build dir or set LD_LIBRARY_PATH)
++set_target_properties(libinfnoise-example-simple libinfnoise-example-complex PROPERTIES
++  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
++  RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_BINARY_DIR}
++  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}
++)
+diff -Nur infnoise-0.3.3.vanilla/software/tools/CMakeLists.txt infnoise-0.3.3/software/tools/CMakeLists.txt
+--- infnoise-0.3.3/software/tools/CMakeLists.txt	1970-01-01 02:00:00.000000000 +0200
++++ infnoise-0.3.3/software/tools/CMakeLists.txt	2026-02-08 12:12:26.671377064 +0200
+@@ -0,0 +1,46 @@
++# Tools: passgen, healthcheck, entcheck, findlongest, hex2bin, bin2hex, flipbits, dice
++# Uses parent INFNOISE_C_FLAGS (without -fPIC) and same C standard.
++
++set(TOOLS_C_FLAGS -Wall -Wextra -Werror -O3)
++if(USE_LTO)
++  list(APPEND TOOLS_C_FLAGS -flto)
++endif()
++
++set(TOOLS_RT)
++if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
++  set(TOOLS_RT rt)
++endif()
++
++add_executable(passgen passgen.c)
++target_compile_options(passgen PRIVATE ${TOOLS_C_FLAGS})
++target_link_libraries(passgen PRIVATE m)
++
++add_executable(healthcheck ${CMAKE_SOURCE_DIR}/healthcheck.c)
++target_compile_options(healthcheck PRIVATE ${TOOLS_C_FLAGS} -DTEST_HEALTHCHECK)
++target_include_directories(healthcheck PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Keccak ${FTDI_INCS})
++target_link_libraries(healthcheck PRIVATE m ${TOOLS_RT})
++
++add_executable(entcheck entcheck.c)
++target_compile_options(entcheck PRIVATE ${TOOLS_C_FLAGS})
++target_link_libraries(entcheck PRIVATE m ${TOOLS_RT})
++
++add_executable(findlongest findlongest.c)
++target_compile_options(findlongest PRIVATE ${TOOLS_C_FLAGS})
++
++add_executable(hex2bin hex2bin.c)
++target_compile_options(hex2bin PRIVATE ${TOOLS_C_FLAGS})
++
++add_executable(bin2hex bin2hex.c)
++target_compile_options(bin2hex PRIVATE ${TOOLS_C_FLAGS})
++
++add_executable(flipbits flipbits.c)
++target_compile_options(flipbits PRIVATE ${TOOLS_C_FLAGS})
++
++add_executable(dice dice.c)
++target_compile_options(dice PRIVATE ${TOOLS_C_FLAGS})
++
++# Optional: install tools to bin (not installed by original Makefile; uncomment if desired)
++# install(TARGETS passgen healthcheck entcheck findlongest hex2bin bin2hex flipbits dice
++#   RUNTIME DESTINATION bin
++#   COMPONENT tools
++# )

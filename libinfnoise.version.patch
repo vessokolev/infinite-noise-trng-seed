@@ -1,0 +1,9 @@
+--- infnoise-0.3.3/software/libinfnoise.version
++++ infnoise-0.3.3/software/libinfnoise.version
+@@ -1,5 +1,5 @@
+ libinfnoise {
+-  global: listUSBDevices; initInfnoise; deinitInfnoise; readRawData; readData; # explicitly list symbols to be exported
++  global: listUSBDevices; initInfnoise; deinitInfnoise; readData; # explicitly list symbols to be exported
+   local: *;         # hide everything else
+ };
+ 

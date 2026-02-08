@@ -1,0 +1,19 @@
+# Full override for infnoise.service: no BindsTo/After so systemctl start and restart work.
+# Install to /etc/systemd/system/infnoise.service (replaces the unit from make install).
+# Then: sudo systemctl daemon-reload
+#
+# Remove the drop-in if you had it: sudo rm /etc/systemd/system/infnoise.service.d/no-wait-device.conf
+
+[Unit]
+Description=Wayward Geek InfNoise TRNG driver
+
+[Service]
+Type=forking
+WorkingDirectory=/tmp
+ExecStart=/usr/local/sbin/infnoise --dev-random --daemon --pidfile /var/run/infnoise.pid
+User=root
+Group=root
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
